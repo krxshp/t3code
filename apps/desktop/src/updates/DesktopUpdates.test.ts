@@ -1,12 +1,15 @@
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, describe, it } from "@effect/vitest";
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
 import { DesktopUpdateStateSchema } from "@t3tools/contracts/ipc";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -17,6 +20,7 @@ import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
@@ -1119,6 +1123,48 @@ describe("describeUpdateErrorCause", () => {
 });
 
 describe("DesktopUpdates under a managed policy", () => {
+  it.effect("waits briefly for the Windows registry reader during installation", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const appPath = path.join(root, "app.asar");
+      // Replay the missing-file error synchronously so the test clock controls every retry.
+      const absent = yield* fs.open(appPath).pipe(Effect.flip);
+      let unpacked = false;
+      const installer = FileSystem.layerNoop({
+        open: (file) => Effect.suspend(() => (unpacked ? fs.open(file) : Effect.fail(absent))),
+      });
+      const wait = DesktopManagedPolicy.waitForWindowsRegistryReader({
+        platform: "win32",
+        isPackaged: true,
+        appPath,
+        processArch: "x64",
+        path,
+      }).pipe(Effect.provide(installer));
+      const reader = yield* wait.pipe(Effect.forkChild);
+      yield* TestClock.adjust("200 millis");
+      assert.isUndefined(reader.pollUnsafe());
+      const dir = path.join(
+        root,
+        "app.asar.unpacked",
+        "node_modules",
+        "@yuuang",
+        "ffi-rs-win32-x64-msvc",
+      );
+      yield* fs.makeDirectory(dir, { recursive: true });
+      yield* fs.writeFileString(path.join(dir, "ffi-rs.win32-x64-msvc.node"), "installed");
+      unpacked = true;
+      yield* TestClock.adjust("200 millis");
+      yield* Fiber.join(reader);
+
+      unpacked = false;
+      const missing = yield* wait.pipe(Effect.forkChild);
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(missing);
+    }).pipe(Effect.provide(Layer.merge(NodeFileSystem.layer, Path.layer))),
+  );
+
   const message = "Example Corp manages T3 Code updates.";
   const managed = (
     policy: Partial<DesktopUpdatePolicy.UpdatePolicy>,
