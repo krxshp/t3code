@@ -12,7 +12,9 @@ import {
 } from "@t3tools/shared/managedPolicyFile";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Electron from "electron";
@@ -41,12 +43,41 @@ const layerSystemHttpClient = FetchHttpClient.layer.pipe(
   ),
 );
 
+// A failed dynamic import stays failed for the process. The installer may still be
+// writing the unpacked binding, so give it a chance to release the file before importing.
+export const waitForWindowsRegistryReader = Effect.fnUntraced(function* ({
+  platform,
+  isPackaged,
+  appPath,
+  processArch,
+  path,
+}: Pick<
+  DesktopEnvironment.DesktopEnvironment["Service"],
+  "platform" | "isPackaged" | "appPath" | "processArch" | "path"
+>) {
+  if (platform !== "win32" || !isPackaged || !appPath.endsWith(".asar")) return;
+  const fs = yield* FileSystem.FileSystem;
+  const binding = path.join(
+    `${appPath}.unpacked`,
+    "node_modules",
+    "@yuuang",
+    `ffi-rs-win32-${processArch}-msvc`,
+    `ffi-rs.win32-${processArch}-msvc.node`,
+  );
+  // The registry read below remains authoritative, including when the wait expires.
+  yield* Effect.scoped(fs.open(binding)).pipe(
+    Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 20 }),
+    Effect.ignore,
+  );
+});
+
 export const layer = Layer.effect(
   DesktopManagedPolicy,
   Effect.gen(function* () {
-    const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const read = yield* Effect.cached(
-      readManagedPolicy(platform).pipe(
+      waitForWindowsRegistryReader(environment).pipe(
+        Effect.andThen(readManagedPolicy(environment.platform)),
         Effect.provideContext(
           yield* Effect.context<Effect.Services<ReturnType<typeof readManagedPolicy>>>(),
         ),
