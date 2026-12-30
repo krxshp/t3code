@@ -389,6 +389,8 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
   const item = fetched.item;
   const filePaths =
     item.type === "file_change" ? fileChangeInspectorPaths(item, props.workspaceRoot) : null;
+  // A failed edit stores the provider error in diffStr, which the inspector shows below.
+  const onOpenToolDiff = item.status === "failed" ? undefined : props.onOpenToolDiff;
   const showFileChangeCounts =
     item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
   const rowNamesFile =
@@ -463,13 +465,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
             </ul>
           ) : null}
           {/* Skipped only when the row's label names the file and the panel shows something else. */}
-          {filePaths.filePath &&
-          !(rowNamesFile && (showFileChangeCounts || props.onOpenToolDiff)) ? (
+          {filePaths.filePath && !(rowNamesFile && (showFileChangeCounts || onOpenToolDiff)) ? (
             <div className={cn("wrap-anywhere text-foreground", monoClassName)}>
               {filePaths.filePath}
             </div>
           ) : null}
-          {showFileChangeCounts || props.onOpenToolDiff ? (
+          {showFileChangeCounts || onOpenToolDiff ? (
             <div className="flex items-center gap-2">
               {showFileChangeCounts ? (
                 <span
@@ -484,12 +485,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                   </span>
                 </span>
               ) : null}
-              {props.onOpenToolDiff ? (
+              {onOpenToolDiff ? (
                 <Button
                   size="xs"
                   variant="outline"
                   onClick={() =>
-                    props.onOpenToolDiff?.({
+                    onOpenToolDiff({
                       threadId: props.projectedItem.sourceThreadId,
                       itemId: props.projectedItem.sourceItemId,
                       revision: turnItemDetailRevision(item),
